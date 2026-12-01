@@ -112,6 +112,7 @@ final class NetworkMonitor: ObservableObject {
         let patterns = [
             "State:/Network/Interface/[^/]+/Link", "State:/Network/Interface/[^/]+/IPv4",
             "State:/Network/Interface/[^/]+/IPv6", "State:/Network/Service/[^/]+/IPv4",
+            "State:/Network/Service/[^/]+/DNS",
             "Setup:/Network/Service/[^/]+", "Setup:/Network/Service/[^/]+/Interface",
         ]
         SCDynamicStoreSetNotificationKeys(store, keys as CFArray, patterns as CFArray)
@@ -175,12 +176,29 @@ final class NetworkMonitor: ObservableObject {
 
     #if DEBUG
     private func loadDemoData() {
-        ethernet = [ConnectionInfo(kind: .ethernet, name: "USB 10/100/1000 LAN", state: .connected, interfaceName: "en7",
+        var wired = ConnectionInfo(kind: .ethernet, name: "USB 10/100/1000 LAN", state: .connected, interfaceName: "en7",
                                    addresses: ["192.168.1.24", "2001:db8:1f:7d00:1c2a:46cf:88c4:8afa"], router: "192.168.1.1",
-                                   macAddress: "00:e0:4c:68:01:2a", speed: "1000baseT", isPrimary: true)]
-        wifi = ConnectionInfo(kind: .wifi, name: "Home Network", state: .connected, interfaceName: "en0", hardwareName: "Wi-Fi",
-                              addresses: ["192.168.1.87"], router: "192.168.1.1", macAddress: "a0:78:17:00:00:01",
-                              signal: -52, channel: "44 (5 GHz)", security: "WPA3 Personal", transmitRate: 866)
+                                   macAddress: "00:e0:4c:68:01:2a", speed: "1000baseT", isPrimary: true)
+        wired.duplex = "full duplex"
+        wired.subnetMasks = ["255.255.255.0"]
+        wired.dnsServers = ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"]
+        wired.searchDomain = "home"
+        wired.mtu = 1500
+        wired.hardwareMAC = "00:e0:4c:68:01:2a"
+        ethernet = [wired]
+        var wireless = ConnectionInfo(kind: .wifi, name: "Home Network", state: .connected, interfaceName: "en0", hardwareName: "Wi-Fi",
+                                      addresses: ["192.168.1.87"], router: "192.168.1.1", macAddress: "4a:1c:93:7e:20:5b",
+                                      signal: -52, channel: "44 · 5 GHz · 80 MHz", security: "WPA3 Personal", transmitRate: 866)
+        wireless.subnetMasks = ["255.255.255.0"]
+        wireless.dnsServers = ["1.1.1.1", "8.8.8.8"]
+        wireless.searchDomain = "home"
+        wireless.noise = -91
+        wireless.phyMode = "802.11ax (Wi-Fi 6)"
+        wireless.bssid = "c4:9a:31:00:00:01"
+        wireless.countryCode = "PT"
+        wireless.mtu = 1500
+        wireless.hardwareMAC = "a0:78:17:00:00:01"
+        wifi = wireless
         wifiPowerOn = true
     }
     #else
@@ -197,7 +215,8 @@ final class NetworkMonitor: ObservableObject {
             refreshCount += 1
             FileHandle.standardError.write("refresh \(refreshCount) servicesCached=\(services != nil)\n".data(using: .utf8)!)
         }
-        let addresses = Self.interfaceAddresses()
+        let snapshot = Self.interfaceSnapshot()
+        let addresses = snapshot.addresses
         let primary = (storeValue("State:/Network/Global/IPv4")?["PrimaryInterface"] as? String)
             ?? (storeValue("State:/Network/Global/IPv6")?["PrimaryInterface"] as? String)
 
@@ -210,18 +229,21 @@ final class NetworkMonitor: ObservableObject {
             let linkActive = storeValue("State:/Network/Interface/\(device)/Link")?["Active"] as? Bool ?? false
             guard linkActive else { continue }
             let own = addresses[device] ?? []
-            wired.append(ConnectionInfo(
+            let media = Self.media(service.interface)
+            var info = ConnectionInfo(
                 kind: .ethernet,
                 name: ConnectionLabel.ethernet(serviceName: service.serviceName, hardwareName: service.hardwareName, interfaceName: device),
                 state: .resolve(linkActive: true, addresses: own),
                 interfaceName: device,
                 hardwareName: service.hardwareName,
                 addresses: own,
-                router: router(serviceID: service.serviceID),
-                macAddress: service.macAddress,
-                speed: Self.mediaSubtype(service.interface),
+                macAddress: snapshot.links[device]?.mac ?? service.macAddress,
+                speed: media.subtype,
                 isPrimary: device == primary
-            ))
+            )
+            info.duplex = media.duplex
+            fillServiceDetails(&info, serviceID: service.serviceID, hardwareMAC: service.macAddress, link: snapshot.links[device])
+            wired.append(info)
         }
         wired.sort { ($0.isPrimary ? 0 : 1, $0.isConnected ? 0 : 1, $0.interfaceName) < ($1.isPrimary ? 0 : 1, $1.isConnected ? 0 : 1, $1.interfaceName) }
 
@@ -233,21 +255,33 @@ final class NetworkMonitor: ObservableObject {
             let linkActive = storeValue("State:/Network/Interface/\(device)/Link")?["Active"] as? Bool ?? false
             let state: ConnectionState = power ? .resolve(linkActive: linkActive, addresses: own) : .off
             let associated = state != .off && state != .disconnected
-            wireless = ConnectionInfo(
+            let hardwareMAC = wifiService?.macAddress ?? client.hardwareAddress()
+            var info = ConnectionInfo(
                 kind: .wifi,
                 name: ConnectionLabel.wifi(ssid: client.ssid()),
                 state: state,
                 interfaceName: device,
                 hardwareName: wifiService?.serviceName,
                 addresses: associated ? own : [],
-                router: associated ? router(serviceID: wifiService?.serviceID) : nil,
-                macAddress: wifiService?.macAddress,
-                isPrimary: device == primary,
-                signal: associated ? client.rssiValue() : nil,
-                channel: associated ? Self.describe(client.wlanChannel()) : nil,
-                security: associated ? Self.describe(client.security()) : nil,
-                transmitRate: associated ? client.transmitRate() : nil
+                macAddress: snapshot.links[device]?.mac ?? hardwareMAC,
+                isPrimary: device == primary
             )
+            if associated {
+                let channel = client.wlanChannel()
+                info.signal = client.rssiValue()
+                info.noise = client.noiseMeasurement()
+                info.channel = Self.describe(channel)
+                info.phyMode = WiFiStandard.phyMode(rawValue: client.activePHYMode().rawValue,
+                                                    is6GHz: channel?.channelBand == .band6GHz)
+                info.security = Self.describe(client.security())
+                info.transmitRate = client.transmitRate()
+                info.bssid = client.bssid()          // needs Location permission
+                info.countryCode = client.countryCode()
+                fillServiceDetails(&info, serviceID: wifiService?.serviceID, hardwareMAC: hardwareMAC, link: snapshot.links[device])
+            } else {
+                info.hardwareMAC = hardwareMAC
+            }
+            wireless = info
         }
 
         if ethernet != wired { ethernet = wired }
@@ -259,9 +293,17 @@ final class NetworkMonitor: ObservableObject {
         SCDynamicStoreCopyValue(store, key as CFString) as? [String: Any]
     }
 
-    private func router(serviceID: String?) -> String? {
-        guard let serviceID else { return nil }
-        return storeValue("State:/Network/Service/\(serviceID)/IPv4")?["Router"] as? String
+    /// Router, subnet, DNS, MTU and the hardware MAC, shared by Ethernet and Wi-Fi.
+    private func fillServiceDetails(_ info: inout ConnectionInfo, serviceID: String?, hardwareMAC: String?, link: LinkInfo?) {
+        info.hardwareMAC = hardwareMAC
+        info.mtu = link?.mtu
+        guard let serviceID else { return }
+        let ipv4 = storeValue("State:/Network/Service/\(serviceID)/IPv4")
+        info.router = ipv4?["Router"] as? String
+        info.subnetMasks = ipv4?["SubnetMasks"] as? [String] ?? []
+        let dns = storeValue("State:/Network/Service/\(serviceID)/DNS")
+        info.dnsServers = dns?["ServerAddresses"] as? [String] ?? []
+        info.searchDomain = dns?["DomainName"] as? String
     }
 
     private static func currentServices() -> [SCNetworkService] {
@@ -271,16 +313,18 @@ final class NetworkMonitor: ObservableObject {
         return services
     }
 
-    /// The negotiated media, e.g. "1000baseT".
-    private static func mediaSubtype(_ interface: SCNetworkInterface) -> String? {
+    /// The negotiated media, e.g. "1000baseT", and its duplex mode.
+    private static func media(_ interface: SCNetworkInterface) -> (subtype: String?, duplex: String?) {
         var current: Unmanaged<CFDictionary>?
         var active: Unmanaged<CFDictionary>?
-        guard SCNetworkInterfaceCopyMediaOptions(interface, &current, &active, nil, false) else { return nil }
+        guard SCNetworkInterfaceCopyMediaOptions(interface, &current, &active, nil, false) else { return (nil, nil) }
         let currentOptions = current?.takeRetainedValue() as? [String: Any]
         let activeOptions = active?.takeRetainedValue() as? [String: Any]
         let key = kSCPropNetEthernetMediaSubType as String
         let subtype = (activeOptions?[key] as? String) ?? (currentOptions?[key] as? String)
-        return subtype == "autoselect" ? nil : subtype
+        let options = (activeOptions?[kSCPropNetEthernetMediaOptions as String] as? [String]) ?? []
+        let duplex = options.contains("full-duplex") ? "full duplex" : options.contains("half-duplex") ? "half duplex" : nil
+        return (subtype == "autoselect" || subtype == "none" ? nil : subtype, duplex)
     }
 
     private static func describe(_ channel: CWChannel?) -> String? {
@@ -292,7 +336,8 @@ final class NetworkMonitor: ObservableObject {
         case .band6GHz: band = "6 GHz"
         default: band = ""
         }
-        return band.isEmpty ? "\(channel.channelNumber)" : "\(channel.channelNumber) (\(band))"
+        return WiFiStandard.channel(number: channel.channelNumber, band: band.isEmpty ? nil : band,
+                                    width: WiFiStandard.channelWidth(rawValue: channel.channelWidth.rawValue))
     }
 
     static func describe(_ security: CWSecurity) -> String? {
@@ -310,24 +355,51 @@ final class NetworkMonitor: ObservableObject {
         }
     }
 
-    static func interfaceAddresses() -> [String: [String]] {
+    struct LinkInfo: Equatable {
+        let mac: String?
+        let mtu: Int
+    }
+
+    /// IP addresses plus the link-layer address in use and the MTU of every interface,
+    /// from a single getifaddrs system call.
+    static func interfaceSnapshot() -> (addresses: [String: [String]], links: [String: LinkInfo]) {
         var first: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&first) == 0, let first else { return [:] }
+        guard getifaddrs(&first) == 0, let first else { return ([:], [:]) }
         defer { freeifaddrs(first) }
-        var result: [String: [String]] = [:]
+        var addresses: [String: [String]] = [:]
+        var links: [String: LinkInfo] = [:]
         var current: UnsafeMutablePointer<ifaddrs>? = first
         while let entry = current {
             defer { current = entry.pointee.ifa_next }
-            guard let address = entry.pointee.ifa_addr,
-                  address.pointee.sa_family == UInt8(AF_INET) || address.pointee.sa_family == UInt8(AF_INET6) else { continue }
+            guard let address = entry.pointee.ifa_addr else { continue }
+            let name = String(cString: entry.pointee.ifa_name)
+            let family = address.pointee.sa_family
+
+            if family == UInt8(AF_LINK) {
+                let mtu = entry.pointee.ifa_data.map { Int($0.assumingMemoryBound(to: if_data.self).pointee.ifi_mtu) } ?? 0
+                links[name] = LinkInfo(mac: linkLayerAddress(address), mtu: mtu)
+                continue
+            }
+            guard family == UInt8(AF_INET) || family == UInt8(AF_INET6) else { continue }
             var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
             guard getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
-            let name = String(cString: entry.pointee.ifa_name)
             // Drop the "%en0" scope suffix from link-local IPv6 addresses.
             let text = String(cString: host).split(separator: "%").first.map(String.init) ?? ""
-            result[name, default: []].append(text)
+            addresses[name, default: []].append(text)
         }
-        return result.mapValues { Array(Set($0)).sorted() }
+        return (addresses.mapValues { Array(Set($0)).sorted() }, links)
+    }
+
+    /// Formats the 6-byte address inside a sockaddr_dl as aa:bb:cc:dd:ee:ff.
+    private static func linkLayerAddress(_ address: UnsafeMutablePointer<sockaddr>) -> String? {
+        UnsafeRawPointer(address).withMemoryRebound(to: sockaddr_dl.self, capacity: 1) { link in
+            let nameLength = Int(link.pointee.sdl_nlen)
+            guard link.pointee.sdl_alen == 6,
+                  let offset = MemoryLayout<sockaddr_dl>.offset(of: \sockaddr_dl.sdl_data) else { return nil }
+            let bytes = UnsafeRawPointer(link).advanced(by: offset + nameLength).assumingMemoryBound(to: UInt8.self)
+            let mac = (0..<6).map { String(format: "%02x", bytes[$0]) }.joined(separator: ":")
+            return mac == "00:00:00:00:00:00" ? nil : mac
+        }
     }
 }
 

@@ -2,6 +2,29 @@
 
 All notable changes to EtherDot. Versions follow [semantic versioning](https://semver.org).
 
+## 1.2.0
+
+### Fixed
+- **Wi-Fi MAC address.** The details showed the adapter's hardware address, but the network sees
+  macOS's private (randomised) Wi-Fi address. The MAC row now shows the address in use, marked
+  "(private)" when it differs; the hardware address is listed under Advanced.
+
+### Added
+- **More connection details** in the hover popover, for Wi-Fi and Ethernet:
+  - always shown: subnet as a prefix on the IPv4 row (`192.168.1.135/24`), DNS servers, Wi-Fi channel
+    width (`40 · 5 GHz · 80 MHz`), Ethernet duplex (`1000baseT · full duplex`);
+  - **Advanced** section: noise, signal-to-noise ratio with a rating, PHY mode (`802.11ax (Wi-Fi 6)`),
+    BSSID, country code, IPv6 addresses, IPv6 DNS servers, search domain, MTU and hardware MAC.
+- **"Show advanced details"** switch in Settings › General, off by default.
+
+### Changed
+- IPv6 addresses moved from the main details to the Advanced section.
+
+### Performance
+- The new values come from the same `getifaddrs` call and `configd` keys the app already read, plus
+  four CoreWLAN reads (about 160 µs of CPU) per Wi-Fi refresh. Idle cost is unchanged (0.008% of a
+  core over two minutes in `scripts/perf.sh`).
+
 ## 1.1.0
 
 ### Changed
