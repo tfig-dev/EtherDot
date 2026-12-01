@@ -2,7 +2,7 @@
 
 Shipped work is listed in [CHANGELOG.md](CHANGELOG.md).
 
-## Next (planned as 1.2.0)
+## Next (planned as 1.3.0)
 
 - **Network adapters:** on launch, detect adapters that can be connected (USB hubs and docks with
   Ethernet ports, USB Wi-Fi dongles) and let the user add them to the app. Detect newly plugged-in

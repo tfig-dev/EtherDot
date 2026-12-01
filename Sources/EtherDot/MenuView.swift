@@ -304,25 +304,45 @@ private extension View {
 
 struct DetailsView: View {
     let connection: ConnectionInfo
+    @AppStorage(Pref.showAdvancedDetails) private var showAdvanced = false
+
+    /// Rows whose values are addresses read best in a fixed-width font.
+    private static let monospaced: Set<String> = ["IPv6", "MAC", "Hardware MAC", "BSSID", "DNS IPv6"]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(connection.name).font(.system(size: 13, weight: .semibold)).lineLimit(2)
             Grid(alignment: .topLeading, horizontalSpacing: 10, verticalSpacing: 4) {
-                ForEach(Array(connection.detailRows.enumerated()), id: \.offset) { _, row in
+                rows(connection.detailRows)
+                let advanced = connection.advancedRows
+                if showAdvanced, !advanced.isEmpty {
                     GridRow {
-                        Text(row.label).foregroundStyle(.secondary).gridColumnAlignment(.trailing)
-                        if row.label == "IPv6" || row.label == "MAC" {
-                            Text(row.value).font(.system(size: 11, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.75)
-                        } else {
-                            Text(row.value).monospacedDigit().lineLimit(2)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Divider()
+                            Text("Advanced").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
                         }
+                        .gridCellColumns(2)
+                        .padding(.vertical, 2)
                     }
+                    rows(advanced)
                 }
             }
             .font(.system(size: 12))
         }
         .padding(12)
         .frame(width: 330, alignment: .leading)
+    }
+
+    @ViewBuilder private func rows(_ rows: [DetailRow]) -> some View {
+        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+            GridRow {
+                Text(row.label).foregroundStyle(.secondary).gridColumnAlignment(.trailing)
+                if Self.monospaced.contains(row.label) {
+                    Text(row.value).font(.system(size: 11, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.75)
+                } else {
+                    Text(row.value).monospacedDigit().lineLimit(2)
+                }
+            }
+        }
     }
 }

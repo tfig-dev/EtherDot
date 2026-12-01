@@ -7,12 +7,14 @@ enum Pref {
     static let showNetworkName = "showNetworkName"
     static let dimOfflineIcon = "dimOfflineIcon"
     static let showHoverDetails = "showHoverDetails"
+    static let showAdvancedDetails = "showAdvancedDetails"
 
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
             showNetworkName: false,
             dimOfflineIcon: true,
             showHoverDetails: true,
+            showAdvancedDetails: false,
         ])
     }
 }

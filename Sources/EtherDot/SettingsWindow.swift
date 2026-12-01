@@ -121,6 +121,7 @@ struct GeneralSettings: View {
     @AppStorage(Pref.showNetworkName) private var showNetworkName = false
     @AppStorage(Pref.dimOfflineIcon) private var dimOfflineIcon = true
     @AppStorage(Pref.showHoverDetails) private var showHoverDetails = true
+    @AppStorage(Pref.showAdvancedDetails) private var showAdvancedDetails = false
 
     var body: some View {
         SettingsPane {
@@ -140,6 +141,9 @@ struct GeneralSettings: View {
             }
             SettingsRow(label: "Details") {
                 Toggle("Show connection details on hover", isOn: $showHoverDetails)
+                Toggle("Show advanced details", isOn: $showAdvancedDetails)
+                    .disabled(!showHoverDetails)
+                Caption("Noise, signal-to-noise ratio, PHY mode, BSSID, country, IPv6, MTU and hardware MAC.")
             }
             SettingsRow(label: "Wi-Fi names") {
                 if location.granted {
